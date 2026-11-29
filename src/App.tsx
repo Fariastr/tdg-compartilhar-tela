@@ -2,13 +2,19 @@ import { useEffect, useState } from 'react'
 import { Admin } from './screens/Admin'
 import { Home } from './screens/Home'
 import { Room } from './screens/Room'
-import { randomCode } from './data'
-import { fetchSettings, persistSettings } from './services/siteData'
+import { randomCode, type PublicRoom } from './data'
+import {
+  fetchLiveRooms,
+  fetchSettings,
+  persistSettings,
+  registerLiveRoom,
+} from './services/siteData'
 import { loadSettings, type SiteSettings } from './settings'
 
 type ActiveRoom = {
   code: string
   password: string
+  isNew: boolean
 }
 
 function roomFromPath(pathname: string): ActiveRoom | null {
@@ -21,7 +27,7 @@ function roomFromPath(pathname: string): ActiveRoom | null {
   } catch {
     // Sala aberta se o navegador bloquear armazenamento.
   }
-  return { code, password }
+  return { code, password, isNew: false }
 }
 
 // `/admin` é a rota principal; `?admin=1` e `#/admin` funcionam em hospedagem estática.
@@ -40,6 +46,7 @@ function currentPath() {
 export default function App() {
   const [path, setPath] = useState(currentPath)
   const [settings, setSettings] = useState<SiteSettings>(loadSettings)
+  const [liveRooms, setLiveRooms] = useState<PublicRoom[]>([])
   const [room, setRoom] = useState<ActiveRoom | null>(() =>
     isAdminLocation() ? null : roomFromPath(window.location.pathname),
   )
@@ -51,6 +58,21 @@ export default function App() {
     })
     return () => {
       active = false
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    const refresh = () => {
+      void fetchLiveRooms().then((rooms) => {
+        if (active) setLiveRooms(rooms)
+      })
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 12000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
     }
   }, [])
 
@@ -92,13 +114,30 @@ export default function App() {
         // A sala ainda funciona; a senha apenas não persiste.
       }
     }
-    openRoom({ code, password: password.trim() })
+    openRoom({ code, password: password.trim(), isNew: true })
   }
 
   const joinRoom = (code: string) => {
     const normalized = code.startsWith('TDG-') ? code : `TDG-${code}`
     const existing = roomFromPath(`/sala/${normalized}`)
-    openRoom({ code: normalized, password: existing?.password ?? '' })
+    openRoom({ code: normalized, password: existing?.password ?? '', isNew: false })
+  }
+
+  const identifyRoom = (name: string) => {
+    if (!room?.isNew) return
+    const hash = Array.from(room.code).reduce((sum, char) => sum + char.charCodeAt(0), 0)
+    const colors = ['#f2c94c', '#7cc576', '#f77646', '#8b7cff', '#6aa8ff', '#ff9f7a']
+    void registerLiveRoom({
+      code: room.code,
+      name: `Sala de ${name}`,
+      owner: name,
+      initials: name.slice(0, 2).toUpperCase(),
+      color: colors[hash % colors.length],
+      people: 1,
+      live: true,
+    }).then(() => {
+      void fetchLiveRooms().then(setLiveRooms)
+    })
   }
 
   const exitRoom = () => {
@@ -126,20 +165,25 @@ export default function App() {
         code={room.code}
         initialPassword={room.password}
         onExit={exitRoom}
+        onIdentify={room.isNew ? identifyRoom : undefined}
       />
     )
   }
 
+  const seen = new Set<string>()
+  const rooms = [...liveRooms, ...settings.rooms].filter((item) => {
+    if (seen.has(item.code)) return false
+    seen.add(item.code)
+    return true
+  })
+
   return (
     <Home
       settings={settings}
+      rooms={rooms}
       onCreate={createRoom}
       onJoin={joinRoom}
       onSettingsChange={updateSettings}
-      onAdmin={() => {
-        setRoom(null)
-        navigate('/admin')
-      }}
     />
   )
 }

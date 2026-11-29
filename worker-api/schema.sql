@@ -13,3 +13,14 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 
 INSERT OR IGNORE INTO settings (id, data) VALUES (1, '{}');
+
+CREATE TABLE IF NOT EXISTS live_rooms (
+  code TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  initials TEXT NOT NULL,
+  color TEXT NOT NULL,
+  people INTEGER NOT NULL DEFAULT 1,
+  live INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);

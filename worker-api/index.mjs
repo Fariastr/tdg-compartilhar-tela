@@ -9,6 +9,15 @@ const CORS = {
 
 const TOKEN_MS = 7 * 24 * 60 * 60 * 1000
 const ITERATIONS = 100_000
+const ROOM_TTL_MS = 12 * 60 * 60 * 1000
+const ROOM_COLORS = ['#f2c94c', '#7cc576', '#f77646', '#8b7cff', '#6aa8ff', '#ff9f7a']
+
+function cleanText(value, max) {
+  return String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max)
+}
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -221,6 +230,55 @@ export default {
         .bind(JSON.stringify(data))
         .run()
       return empty()
+    }
+
+    if (url.pathname === '/rooms' && request.method === 'GET') {
+      const cutoff = Date.now() - ROOM_TTL_MS
+      const rows = await db
+        .prepare(
+          'SELECT code, name, owner, initials, color, people, live FROM live_rooms WHERE created_at >= ? ORDER BY created_at DESC LIMIT 12',
+        )
+        .bind(cutoff)
+        .all()
+      return json({
+        rooms: (rows.results ?? []).map((row) => ({
+          code: String(row.code),
+          name: String(row.name),
+          owner: String(row.owner),
+          initials: String(row.initials),
+          color: String(row.color),
+          people: Number(row.people) || 1,
+          live: Boolean(row.live),
+        })),
+      })
+    }
+
+    if (url.pathname === '/rooms' && request.method === 'POST') {
+      const input = await body(request)
+      const code = cleanText(input.code, 16).toUpperCase()
+      if (!/^TDG-[A-Z2-9]{4}$/.test(code)) return json({ message: 'Código de sala inválido.' }, 400)
+
+      const owner = cleanText(input.owner, 40) || 'Alguém'
+      const name = cleanText(input.name, 60) || 'Sala nova'
+      const initials =
+        owner
+          .split(' ')
+          .filter(Boolean)
+          .slice(0, 2)
+          .map((part) => part[0])
+          .join('')
+          .toUpperCase() || 'TD'
+      const hash = Array.from(code).reduce((sum, char) => sum + char.charCodeAt(0), 0)
+      const color = ROOM_COLORS[hash % ROOM_COLORS.length]
+
+      await db
+        .prepare(
+          'INSERT INTO live_rooms (code, name, owner, initials, color, people, live, created_at) VALUES (?, ?, ?, ?, ?, 1, 1, ?) ON CONFLICT(code) DO UPDATE SET name = excluded.name, owner = excluded.owner, initials = excluded.initials, color = excluded.color, live = 1, created_at = excluded.created_at',
+        )
+        .bind(code, name, owner, initials, color, Date.now())
+        .run()
+
+      return json({ code, name, owner, initials, color, people: 1, live: true })
     }
 
     return json({ message: 'Não encontrado.' }, 404)

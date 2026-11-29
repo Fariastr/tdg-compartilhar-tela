@@ -17,6 +17,7 @@ type Props = {
   code: string
   initialPassword: string
   onExit: () => void
+  onIdentify?: (name: string) => void
 }
 
 type Panel = 'people' | 'lock' | 'quality' | null
@@ -176,7 +177,7 @@ function StreamTile({
   )
 }
 
-export function Room({ code, initialPassword, onExit }: Props) {
+export function Room({ code, initialPassword, onExit, onIdentify }: Props) {
   const [showNamePicker, setShowNamePicker] = useState(true)
   const [suggestedName, setSuggestedName] = useState(() => randomCartoonName())
   const [nameDraft, setNameDraft] = useState('')
@@ -296,6 +297,7 @@ export function Room({ code, initialPassword, onExit }: Props) {
     setDisplayName(finalName)
     setShowNamePicker(false)
     sessionRef.current?.identify(finalName)
+    onIdentify?.(finalName)
     showToast(`Você entrou como ${finalName}`)
   }
 

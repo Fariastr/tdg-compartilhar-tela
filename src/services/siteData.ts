@@ -1,6 +1,59 @@
+import type { PublicRoom } from '../data'
 import { loadSettings, saveSettings, type SiteSettings } from '../settings'
 
 const apiUrl = import.meta.env.VITE_API_URL?.trim().replace(/\/$/, '')
+const ROOMS_KEY = 'tdg-live-rooms-v1'
+
+function localRooms(): PublicRoom[] {
+  try {
+    const raw = window.localStorage.getItem(ROOMS_KEY)
+    const value = raw ? JSON.parse(raw) : []
+    return Array.isArray(value) ? (value as PublicRoom[]) : []
+  } catch {
+    return []
+  }
+}
+
+function saveLocalRooms(rooms: PublicRoom[]) {
+  try {
+    window.localStorage.setItem(ROOMS_KEY, JSON.stringify(rooms))
+  } catch {
+    // O cache local é opcional.
+  }
+}
+
+/** Salas criadas por visitantes, compartilhadas pela API. */
+export async function fetchLiveRooms(): Promise<PublicRoom[]> {
+  if (!apiUrl) return localRooms()
+
+  try {
+    const response = await fetch(`${apiUrl}/rooms`)
+    if (!response.ok) return localRooms()
+    const data = (await response.json()) as { rooms?: unknown }
+    const rooms = Array.isArray(data.rooms) ? (data.rooms as PublicRoom[]) : []
+    saveLocalRooms(rooms)
+    return rooms
+  } catch {
+    return localRooms()
+  }
+}
+
+/** Registra a sala recém-criada para que apareça no card de todos. */
+export async function registerLiveRoom(room: PublicRoom): Promise<void> {
+  const next = [room, ...localRooms().filter((item) => item.code !== room.code)].slice(0, 12)
+  saveLocalRooms(next)
+  if (!apiUrl) return
+
+  try {
+    await fetch(`${apiUrl}/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: room.code, name: room.name, owner: room.owner }),
+    })
+  } catch {
+    // O registro local continua disponível se a API estiver fora.
+  }
+}
 
 function currentToken(): string {
   try {

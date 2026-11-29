@@ -3,17 +3,18 @@ import { Background } from '../components/Background'
 import { Icon } from '../components/Icons'
 import { Logo } from '../components/Logo'
 import StarBorder from '../components/StarBorder'
+import type { PublicRoom } from '../data'
 import { unreadCount, type SiteSettings } from '../settings'
 
 type Props = {
   settings: SiteSettings
+  rooms: PublicRoom[]
   onCreate: (code: string) => void
   onJoin: (code: string) => void
   onSettingsChange: (settings: SiteSettings) => void
-  onAdmin: () => void
 }
 
-export function Home({ settings, onCreate, onJoin, onSettingsChange, onAdmin }: Props) {
+export function Home({ settings, rooms, onCreate, onJoin, onSettingsChange }: Props) {
   const [joinCode, setJoinCode] = useState('')
   const [privado, setPrivado] = useState(false)
   const [password, setPassword] = useState('')
@@ -176,12 +177,12 @@ export function Home({ settings, onCreate, onJoin, onSettingsChange, onAdmin }: 
                   </div>
                 </div>
                 <span className="glass-soft rounded-full px-2.5 py-1 text-[10px] font-medium text-white/65">
-                  {settings.rooms.length} salas
+                  {rooms.length} salas
                 </span>
               </div>
 
-              <div className="flex flex-col gap-2.5">
-                {settings.rooms.map((room, index) => (
+              <div className="flex flex-col gap-2.5 lg:max-h-[352px] lg:overflow-y-auto lg:pr-1">
+                {rooms.map((room, index) => (
                   <button
                     key={`${room.code}-${index}`}
                     type="button"
@@ -339,15 +340,6 @@ export function Home({ settings, onCreate, onJoin, onSettingsChange, onAdmin }: 
 
         <footer className="shrink-0 pb-5 text-center text-[9px] font-medium tracking-[0.24em] text-white/35">
           TDG · COMPARTILHAR TELA
-          <button
-            type="button"
-            onClick={onAdmin}
-            title="Abrir área admin (/admin)"
-            className="glass-soft ml-3 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 align-middle text-[9px] tracking-[0.12em] text-white/70 transition-colors hover:border-white/25 hover:text-white"
-          >
-            <Icon name="lock" size={10} />
-            ADMIN
-          </button>
         </footer>
       </div>
     </div>
