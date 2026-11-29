@@ -177,7 +177,7 @@ export function Home({ settings, rooms, onCreate, onJoin, onSettingsChange }: Pr
                   </div>
                 </div>
                 <span className="glass-soft rounded-full px-2.5 py-1 text-[10px] font-medium text-white/65">
-                  {rooms.length} salas
+                  {rooms.length} {rooms.length === 1 ? 'sala' : 'salas'}
                 </span>
               </div>
 
