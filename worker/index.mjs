@@ -6,8 +6,9 @@ import { DurableObject } from 'cloudflare:workers'
  * o mesmo estado de presença, tranca e mensagens WebRTC.
  */
 export class RoomDurableObject extends DurableObject {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url)
+    this.env = env
 
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
       return new Response('Sinalização TDG: WebSocket necessário.', {
@@ -17,6 +18,7 @@ export class RoomDurableObject extends DurableObject {
     }
 
     const room = url.searchParams.get('room')?.trim() || ''
+    this.room = room
     const id = url.searchParams.get('id')?.trim() || ''
     const name = (url.searchParams.get('name')?.trim() || 'Alguém').slice(0, 60)
 
@@ -43,6 +45,7 @@ export class RoomDurableObject extends DurableObject {
     this.send(server, { type: 'peers', peers: this.peers(id) })
     this.send(server, { type: 'lock-state', locked: await this.isLocked() })
     this.broadcast({ type: 'join', from: id, name }, id)
+    this.ctx.waitUntil(this.syncPresence())
 
     return new Response(null, { status: 101, webSocket: client })
   }
@@ -86,6 +89,7 @@ export class RoomDurableObject extends DurableObject {
     }
 
     if (id) this.broadcast({ type: 'leave', from: id }, id)
+    this.ctx.waitUntil(this.syncPresence(socket))
 
     if (code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code)) {
       socket.close(code, reason)
@@ -120,6 +124,36 @@ export class RoomDurableObject extends DurableObject {
       .map((socket) => socket.deserializeAttachment() ?? {})
       .filter((peer) => peer.id && peer.id !== exceptId)
       .map((peer) => ({ id: peer.id, name: peer.name || 'Alguém' }))
+  }
+
+  peopleCount(excludeSocket = null) {
+    const ids = new Set()
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket === excludeSocket) continue
+      const id = socket.deserializeAttachment()?.id
+      if (id) ids.add(id)
+    }
+    return ids.size
+  }
+
+  /** Mantém o card do site sincronizado com a presença real da sala. */
+  async syncPresence(excludeSocket = null) {
+    const token = this.env?.ROOMS_SYNC_TOKEN
+    if (!token || !this.room) return
+
+    const people = this.peopleCount(excludeSocket)
+    try {
+      await fetch('https://api.tdgtela.xyz/rooms/presence', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ code: this.room, people, live: people > 0 }),
+      })
+    } catch {
+      // A sinalização continua funcionando mesmo se a API estiver fora.
+    }
   }
 
   async isLocked() {

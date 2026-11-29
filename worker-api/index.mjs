@@ -232,6 +232,27 @@ export default {
       return empty()
     }
 
+    if (url.pathname === '/rooms/presence' && request.method === 'POST') {
+      const secret = String(env.ROOMS_SYNC_TOKEN ?? '')
+      if (!secret || (await bearer(request)) !== secret) {
+        return json({ message: 'Não autorizado.' }, 401)
+      }
+      const input = await body(request)
+      const code = cleanText(input.code, 40).toUpperCase()
+      if (!/^TDG-[A-Z0-9-]{1,40}$/.test(code)) return json({ message: 'Código inválido.' }, 400)
+
+      const people = Math.max(0, Math.min(20, Number(input.people) || 0))
+      if (people === 0) {
+        await db.prepare('DELETE FROM live_rooms WHERE code = ?').bind(code).run()
+        return empty()
+      }
+      await db
+        .prepare('UPDATE live_rooms SET people = ?, live = 1 WHERE code = ?')
+        .bind(people, code)
+        .run()
+      return empty()
+    }
+
     if (url.pathname === '/rooms' && request.method === 'GET') {
       const cutoff = Date.now() - ROOM_TTL_MS
       const rows = await db

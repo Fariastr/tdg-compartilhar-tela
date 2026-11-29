@@ -124,7 +124,7 @@ export default function App() {
   }
 
   const identifyRoom = (name: string) => {
-    if (!room?.isNew) return
+    if (!room?.isNew || room.password) return
     const hash = Array.from(room.code).reduce((sum, char) => sum + char.charCodeAt(0), 0)
     const colors = ['#f2c94c', '#7cc576', '#f77646', '#8b7cff', '#6aa8ff', '#ff9f7a']
     void registerLiveRoom({
