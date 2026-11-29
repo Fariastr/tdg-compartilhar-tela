@@ -1,0 +1,524 @@
+import { WebSocketSignal, type SignalMessage, type SignalStatus } from './signal'
+
+export type QualityLabel = 'Nítida' | 'Equilibrada' | 'Mais leve'
+
+export type RoomPeer = {
+  id: string
+  name: string
+  sharing: boolean
+}
+
+export type SharedStream = {
+  id: string
+  name: string
+  stream: MediaStream
+  local: boolean
+}
+
+type Callbacks = {
+  onPeers: (peers: RoomPeer[]) => void
+  onStreams: (streams: SharedStream[]) => void
+  onLocked: (locked: boolean) => void
+  onStatus: (status: SignalStatus) => void
+  onError: (message: string) => void
+}
+
+type ClientInfo = {
+  name: string
+  sharing: boolean
+}
+
+type PeerLink = {
+  pc: RTCPeerConnection
+  polite: boolean
+  makingOffer: boolean
+  ignoreOffer: boolean
+  pendingIce: RTCIceCandidateInit[]
+}
+
+const MAX_SCREENS = 4
+
+const QUALITY: Record<QualityLabel, { bitrate: number; frameRate: number }> = {
+  Nítida: { bitrate: 2_500_000, frameRate: 30 },
+  Equilibrada: { bitrate: 1_200_000, frameRate: 24 },
+  'Mais leve': { bitrate: 500_000, frameRate: 15 },
+}
+
+function makeId() {
+  const value = globalThis.crypto?.randomUUID?.()
+  return value ?? `peer-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+}
+
+function passwordKey(code: string) {
+  return `tdg-room-password:${code}`
+}
+
+function isIgnorableCaptureError(error: unknown) {
+  return error instanceof DOMException && error.name === 'NotAllowedError'
+}
+
+/** Sala funcional com sinalização WebSocket e WebRTC entre participantes. */
+export class RoomSession {
+  readonly id = makeId()
+
+  private readonly code: string
+  private readonly callbacks: Callbacks
+  private readonly signal: WebSocketSignal
+  private clients = new Map<string, ClientInfo>()
+  private links = new Map<string, PeerLink>()
+  private remoteStreams = new Map<string, { stream: MediaStream; name: string }>()
+  private pendingUnlock = new Map<
+    string,
+    { resolve: (ok: boolean) => void; timer: number }
+  >()
+  private localStream: MediaStream | null = null
+  private name = ''
+  private locked = false
+  private password = ''
+  private quality: QualityLabel = 'Equilibrada'
+  private disposed = false
+
+  constructor(code: string, callbacks: Callbacks) {
+    this.code = code
+    this.callbacks = callbacks
+    this.password = window.localStorage.getItem(passwordKey(code)) ?? ''
+    this.signal = new WebSocketSignal(code, this.id, this.name, {
+      onMessage: (message) => this.handle(message),
+      onStatus: (status) => callbacks.onStatus(status),
+    })
+  }
+
+  get isSharing() {
+    return Boolean(this.localStream)
+  }
+
+  get isLocked() {
+    return this.locked
+  }
+
+  get screenCount() {
+    return (this.localStream ? 1 : 0) + this.remoteStreams.size
+  }
+
+  identify(name: string) {
+    if (this.disposed) return
+    this.name = name.trim()
+    this.signal.setName(this.name || 'Alguém')
+    this.signal.send({ type: 'rename', name: this.name || 'Alguém' })
+    this.broadcastState()
+    this.emitPeers()
+    if (this.localStream) this.syncTracks()
+  }
+
+  async startSharing() {
+    if (this.disposed || this.localStream) return this.localStream
+    if (this.screenCount >= MAX_SCREENS) {
+      throw new Error('Limite de 4 telas na sala.')
+    }
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      throw new Error('Este navegador não permite compartilhar a tela.')
+    }
+
+    let stream: MediaStream
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 30, max: 30 } },
+        audio: true,
+      })
+    } catch (error) {
+      if (isIgnorableCaptureError(error) || !navigator.mediaDevices?.getDisplayMedia) throw error
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 30, max: 30 } },
+        audio: false,
+      })
+    }
+
+    if (this.disposed) {
+      stream.getTracks().forEach((track) => track.stop())
+      return null
+    }
+    if (this.screenCount >= MAX_SCREENS) {
+      stream.getTracks().forEach((track) => track.stop())
+      throw new Error('Limite de 4 telas na sala.')
+    }
+
+    this.localStream = stream
+    stream.getVideoTracks()[0]?.addEventListener('ended', () => this.stopSharing())
+    this.applyQuality()
+    this.syncTracks()
+    this.signal.send({ type: 'share-start', name: this.name || 'Alguém' })
+    this.broadcastState()
+    this.emitPeers()
+    this.emitStreams()
+    return stream
+  }
+
+  stopSharing() {
+    if (!this.localStream) return
+    this.localStream.getTracks().forEach((track) => track.stop())
+    this.localStream = null
+    this.syncTracks()
+    this.signal.send({ type: 'share-stop' })
+    this.broadcastState()
+    this.emitPeers()
+    this.emitStreams()
+  }
+
+  setQuality(quality: QualityLabel) {
+    this.quality = quality
+    this.applyQuality()
+  }
+
+  setLocked(locked: boolean, password: string) {
+    this.locked = locked
+    this.password = password.trim()
+    if (locked && this.password) {
+      window.localStorage.setItem(passwordKey(this.code), this.password)
+    } else {
+      window.localStorage.removeItem(passwordKey(this.code))
+    }
+    this.signal.send({ type: 'lock-state', locked })
+    this.callbacks.onLocked(locked)
+  }
+
+  async requestUnlock(password: string) {
+    const expected = this.password || window.localStorage.getItem(passwordKey(this.code)) || ''
+    if (expected && expected === password.trim()) return true
+
+    const requestId = `${this.id}-${Date.now().toString(36)}`
+    return new Promise<boolean>((resolve) => {
+      const timer = window.setTimeout(() => {
+        this.pendingUnlock.delete(requestId)
+        resolve(false)
+      }, 1800)
+      this.pendingUnlock.set(requestId, { resolve, timer })
+      this.signal.send({ type: 'unlock-request', password: password.trim(), requestId })
+    })
+  }
+
+  dispose() {
+    if (this.disposed) return
+    this.disposed = true
+    this.signal.send({ type: 'leave' })
+    this.signal.close()
+    this.pendingUnlock.forEach(({ resolve, timer }) => {
+      window.clearTimeout(timer)
+      resolve(false)
+    })
+    this.pendingUnlock.clear()
+    this.localStream?.getTracks().forEach((track) => track.stop())
+    this.localStream = null
+    this.links.forEach((link) => link.pc.close())
+    this.links.clear()
+    this.remoteStreams.clear()
+  }
+
+  private send(message: Record<string, unknown>) {
+    if (!this.disposed) this.signal.send(message)
+  }
+
+  private broadcastState() {
+    this.send({ type: 'state', name: this.name || 'Alguém', sharing: Boolean(this.localStream) })
+  }
+
+  private remember(id: string, info: Partial<ClientInfo>) {
+    if (!id || id === this.id) return
+    const previous = this.clients.get(id) ?? { name: 'Alguém', sharing: false }
+    this.clients.set(id, { ...previous, ...info })
+    const entry = this.remoteStreams.get(id)
+    if (entry && info.name) entry.name = info.name
+    this.emitPeers()
+    this.emitStreams()
+  }
+
+  private forget(id: string) {
+    this.clients.delete(id)
+    this.closeLink(id)
+    if (this.remoteStreams.delete(id)) this.emitStreams()
+    this.emitPeers()
+  }
+
+  private emitPeers() {
+    const list: RoomPeer[] = [
+      { id: this.id, name: this.name || 'Você', sharing: Boolean(this.localStream) },
+    ]
+    this.clients.forEach((info, id) => {
+      list.push({ id, name: info.name || 'Alguém', sharing: info.sharing })
+    })
+    this.callbacks.onPeers(list)
+  }
+
+  private emitStreams() {
+    const list: SharedStream[] = []
+    if (this.localStream) {
+      list.push({ id: this.id, name: this.name || 'Você', stream: this.localStream, local: true })
+    }
+    this.remoteStreams.forEach((entry, id) => {
+      list.push({ id, name: entry.name, stream: entry.stream, local: false })
+    })
+    this.callbacks.onStreams(list.slice(0, MAX_SCREENS))
+  }
+
+  private handle(message: SignalMessage) {
+    if (this.disposed) return
+    const from = String(message.from ?? '')
+    if (from === this.id) return
+    if (!from && message.type !== 'peers' && message.type !== 'lock-state') return
+
+    switch (message.type) {
+      case 'peers': {
+        const peers = Array.isArray(message.peers) ? message.peers : []
+        peers.forEach((peer) => {
+          if (peer && typeof peer === 'object') {
+            const item = peer as { id?: unknown; name?: unknown }
+            if (typeof item.id === 'string') {
+              this.remember(item.id, { name: String(item.name ?? 'Alguém') })
+            }
+          }
+        })
+        break
+      }
+      case 'join':
+      case 'rename':
+      case 'state': {
+        this.remember(from, {
+          name: typeof message.name === 'string' ? message.name : undefined,
+          sharing: typeof message.sharing === 'boolean' ? message.sharing : undefined,
+        })
+        if (message.type === 'join') this.broadcastState()
+        if (this.localStream) this.syncTracks()
+        break
+      }
+      case 'leave':
+        this.forget(from)
+        break
+      case 'share-start': {
+        this.remember(from, { sharing: true })
+        if (this.screenCount >= MAX_SCREENS && !this.remoteStreams.has(from)) {
+          this.callbacks.onError('Limite de 4 telas na sala.')
+        }
+        break
+      }
+      case 'share-stop':
+        this.remember(from, { sharing: false })
+        if (this.remoteStreams.delete(from)) this.emitStreams()
+        break
+      case 'description':
+        void this.handleDescription(from, message.description as RTCSessionDescriptionInit)
+        break
+      case 'candidate':
+        void this.handleCandidate(from, message.candidate as RTCIceCandidateInit)
+        break
+      case 'lock-state':
+        this.locked = Boolean(message.locked)
+        this.callbacks.onLocked(this.locked)
+        break
+      case 'unlock-request': {
+        const valid =
+          this.locked &&
+          this.password &&
+          this.password === String(message.password ?? '').trim()
+        this.send({
+          type: 'unlock-result',
+          to: from,
+          requestId: message.requestId,
+          ok: Boolean(valid),
+        })
+        break
+      }
+      case 'unlock-result': {
+        if (message.to !== this.id) return
+        const pending = this.pendingUnlock.get(String(message.requestId ?? ''))
+        if (!pending) return
+        window.clearTimeout(pending.timer)
+        this.pendingUnlock.delete(String(message.requestId))
+        pending.resolve(Boolean(message.ok))
+        break
+      }
+    }
+  }
+
+  private getLink(id: string) {
+    const existing = this.links.get(id)
+    if (existing) return existing
+
+    const pc = new RTCPeerConnection({
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+    })
+    const link: PeerLink = {
+      pc,
+      polite: this.id.localeCompare(id) < 0,
+      makingOffer: false,
+      ignoreOffer: false,
+      pendingIce: [],
+    }
+    this.links.set(id, link)
+
+    pc.onnegotiationneeded = async () => {
+      try {
+        link.makingOffer = true
+        await pc.setLocalDescription()
+        if (pc.localDescription) {
+          this.send({ type: 'description', to: id, description: pc.localDescription.toJSON() })
+        }
+      } catch {
+        // Renegociação será tentada novamente pelo navegador.
+      } finally {
+        link.makingOffer = false
+      }
+    }
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate) {
+        this.send({ type: 'candidate', to: id, candidate: event.candidate.toJSON() })
+      }
+    }
+
+    pc.ontrack = (event) => {
+      let entry = this.remoteStreams.get(id)
+      if (!entry) {
+        entry = {
+          stream: new MediaStream(),
+          name: this.clients.get(id)?.name || 'Alguém',
+        }
+        this.remoteStreams.set(id, entry)
+      }
+      const incoming = event.streams[0]
+      if (incoming) {
+        incoming.getTracks().forEach((track) => {
+          if (!entry!.stream.getTracks().includes(track)) entry!.stream.addTrack(track)
+        })
+      } else if (!entry.stream.getTracks().includes(event.track)) {
+        entry.stream.addTrack(event.track)
+      }
+      this.emitPeers()
+      this.emitStreams()
+    }
+
+    if (this.localStream) this.addLocalTracks(pc)
+    return link
+  }
+
+  private addLocalTracks(pc: RTCPeerConnection) {
+    if (!this.localStream) return
+    const senders = pc.getSenders()
+    const video = this.localStream.getVideoTracks()[0]
+    const audio = this.localStream.getAudioTracks()[0]
+    if (video && !senders.some((sender) => sender.track?.kind === 'video')) {
+      pc.addTrack(video, this.localStream)
+    }
+    if (audio && !senders.some((sender) => sender.track?.kind === 'audio')) {
+      pc.addTrack(audio, this.localStream)
+    }
+  }
+
+  private syncTracks() {
+    if (this.localStream) {
+      this.clients.forEach((_info, id) => this.getLink(id))
+    }
+    this.links.forEach((link) => {
+      if (this.localStream) {
+        if (!link.pc.getSenders().length) this.addLocalTracks(link.pc)
+        const senders = link.pc.getSenders()
+        const video = this.localStream.getVideoTracks()[0]
+        const audio = this.localStream.getAudioTracks()[0]
+        const videoSender = senders.find((sender) => sender.track?.kind === 'video')
+        const audioSender = senders.find((sender) => sender.track?.kind === 'audio')
+        if (video && !videoSender) link.pc.addTrack(video, this.localStream)
+        if (audio && !audioSender) link.pc.addTrack(audio, this.localStream)
+        if (!video && videoSender) link.pc.removeTrack(videoSender)
+        if (!audio && audioSender) link.pc.removeTrack(audioSender)
+      } else {
+        link.pc.getSenders().forEach((sender) => {
+          if (sender.track) link.pc.removeTrack(sender)
+        })
+      }
+      this.applyQualityToPeer(link.pc)
+    })
+  }
+
+  private async handleDescription(id: string, description?: RTCSessionDescriptionInit) {
+    if (!description?.type || !description.sdp) return
+    const link = this.getLink(id)
+    const readyForOffer =
+      !link.makingOffer &&
+      (link.pc.signalingState === 'stable' ||
+        Boolean((link.pc as RTCPeerConnection & { isSettingRemoteAnswerPending?: boolean })
+          .isSettingRemoteAnswerPending))
+    const collision = description.type === 'offer' && !readyForOffer
+    link.ignoreOffer = !link.polite && collision
+    if (link.ignoreOffer) return
+
+    try {
+      await link.pc.setRemoteDescription(description)
+      if (description.type === 'offer') {
+        await link.pc.setLocalDescription()
+        if (link.pc.localDescription) {
+          this.send({
+            type: 'description',
+            to: id,
+            description: link.pc.localDescription.toJSON(),
+          })
+        }
+      }
+      await this.flushIce(link)
+    } catch {
+      if (!link.ignoreOffer) this.closeLink(id)
+    }
+  }
+
+  private async handleCandidate(id: string, candidate?: RTCIceCandidateInit) {
+    if (!candidate) return
+    const link = this.getLink(id)
+    if (!link.pc.remoteDescription) {
+      link.pendingIce.push(candidate)
+      return
+    }
+    try {
+      await link.pc.addIceCandidate(candidate)
+    } catch {
+      if (!link.ignoreOffer) {
+        // Candidato inválido: descarta sem derrubar a conexão.
+      }
+    }
+  }
+
+  private async flushIce(link: PeerLink) {
+    const queue = link.pendingIce.splice(0)
+    for (const candidate of queue) {
+      try {
+        await link.pc.addIceCandidate(candidate)
+      } catch {
+        // Candidato descartado.
+      }
+    }
+  }
+
+  private applyQuality() {
+    const settings = QUALITY[this.quality] ?? QUALITY.Equilibrada
+    this.localStream?.getVideoTracks().forEach((track) => {
+      void track.applyConstraints({ frameRate: { max: settings.frameRate } }).catch(() => {})
+    })
+    this.links.forEach((link) => this.applyQualityToPeer(link.pc, settings.bitrate))
+  }
+
+  private applyQualityToPeer(pc: RTCPeerConnection, bitrate = QUALITY[this.quality].bitrate) {
+    pc.getSenders().forEach((sender) => {
+      try {
+        const params = sender.getParameters()
+        if (!params.encodings?.length) params.encodings = [{}]
+        params.encodings.forEach((encoding) => {
+          encoding.maxBitrate = bitrate
+        })
+        void sender.setParameters(params).catch(() => {})
+      } catch {
+        // Ajuste fino: não interrompe a transmissão se falhar.
+      }
+    })
+  }
+
+  private closeLink(id: string) {
+    this.links.get(id)?.pc.close()
+    this.links.delete(id)
+  }
+}

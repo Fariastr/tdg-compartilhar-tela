@@ -1,0 +1,36 @@
+{
+  "name": "tdg---tela",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:web": "vite",
+    "signal": "node server/index.mjs",
+    "signal:dev": "wrangler dev",
+    "signal:deploy": "wrangler deploy",
+    "site:deploy": "wrangler deploy -c wrangler.site.jsonc",
+    "api:deploy": "wrangler deploy -c wrangler.api.jsonc",
+    "build": "tsc -b && vite build",
+    "lint": "oxlint",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "ogl": "^1.0.11",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "oxlint": "^1.94.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.0",
+    "wrangler": "^4.169.1"
+  }
+}

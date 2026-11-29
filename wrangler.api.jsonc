@@ -1,0 +1,13 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "tdg-api",
+  "main": "worker-api/index.mjs",
+  "compatibility_date": "2026-11-29",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "tdg-site",
+      "database_id": "ab24b1e1-f753-4d99-80f9-f71b157ccab8"
+    }
+  ]
+}

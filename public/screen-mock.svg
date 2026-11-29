@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" fill="none">
+  <defs>
+    <linearGradient id="wall" x1="0" y1="0" x2="1600" y2="900" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#171329"/>
+      <stop offset="0.55" stop-color="#0c1020"/>
+      <stop offset="1" stop-color="#1a1030"/>
+    </linearGradient>
+    <radialGradient id="haze" cx="0" cy="0" r="1" gradientTransform="translate(1230 120) rotate(145) scale(720 520)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6e5ce0" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#6e5ce0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sky" x1="0" y1="170" x2="0" y2="690" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2c1d56"/>
+      <stop offset="0.45" stop-color="#74397a"/>
+      <stop offset="0.78" stop-color="#ec7e74"/>
+      <stop offset="1" stop-color="#f6b98a"/>
+    </linearGradient>
+    <linearGradient id="sea" x1="0" y1="580" x2="0" y2="760" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#e88378"/>
+      <stop offset="0.35" stop-color="#7e4b8d"/>
+      <stop offset="1" stop-color="#241d49"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="180" y1="96" x2="1420" y2="806" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffffff" stop-opacity="0.09"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.01"/>
+    </linearGradient>
+    <linearGradient id="progress" x1="250" y1="0" x2="1350" y2="0" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#a99cff"/>
+      <stop offset="1" stop-color="#7ec8ff"/>
+    </linearGradient>
+    <filter id="blurSun" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="34"/>
+    </filter>
+    <filter id="softShadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="30" stdDeviation="45" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+    <clipPath id="screenClip">
+      <rect x="180" y="96" width="1240" height="710" rx="30"/>
+    </clipPath>
+  </defs>
+
+  <rect width="1600" height="900" fill="url(#wall)"/>
+  <rect width="1600" height="900" fill="url(#haze)"/>
+  <circle cx="170" cy="790" r="260" fill="#3b2f7a" fill-opacity="0.22" filter="url(#blurSun)"/>
+
+  <g filter="url(#softShadow)">
+    <rect x="180" y="96" width="1240" height="710" rx="30" fill="#101120"/>
+  </g>
+  <rect x="180.5" y="96.5" width="1239" height="709" rx="29.5" stroke="#ffffff" stroke-opacity="0.16"/>
+
+  <g clip-path="url(#screenClip)">
+    <rect x="180" y="96" width="1240" height="710" fill="url(#glass)"/>
+
+    <!-- title bar -->
+    <rect x="180" y="96" width="1240" height="64" fill="#ffffff" fill-opacity="0.045"/>
+    <circle cx="220" cy="128" r="6" fill="#ff7a7a"/>
+    <circle cx="242" cy="128" r="6" fill="#f5c960"/>
+    <circle cx="264" cy="128" r="6" fill="#6ddb9a"/>
+    <rect x="700" y="118" width="200" height="20" rx="10" fill="#ffffff" fill-opacity="0.07"/>
+    <text x="800" y="132" fill="#ffffff" fill-opacity="0.55" font-family="Segoe UI, sans-serif" font-size="12" text-anchor="middle">Noite no Rio</text>
+
+    <!-- scenery -->
+    <rect x="180" y="160" width="1240" height="530" fill="url(#sky)"/>
+    <circle cx="1080" cy="470" r="118" fill="#ffd7a3" fill-opacity="0.28" filter="url(#blurSun)"/>
+    <circle cx="1080" cy="470" r="72" fill="#ffe0b4"/>
+    <path d="M180 545C300 470 390 500 480 548C570 596 640 520 740 540C840 560 910 610 1010 560C1110 510 1220 545 1420 500V690H180V545Z" fill="#4b2a63"/>
+    <path d="M180 590C280 545 360 570 460 600C560 630 630 585 730 605C830 625 900 665 1010 620C1120 575 1250 610 1420 570V690H180V590Z" fill="#2b1d47"/>
+    <rect x="180" y="628" width="1240" height="178" fill="url(#sea)"/>
+    <path d="M980 628H1180L1130 806H1030L980 628Z" fill="#ffd0a0" fill-opacity="0.16"/>
+    <path d="M1010 628H1150L1118 806H1042L1010 628Z" fill="#ffe4bd" fill-opacity="0.12"/>
+    <g fill="#ffffff" fill-opacity="0.16">
+      <rect x="300" y="670" width="180" height="3" rx="1.5"/>
+      <rect x="380" y="710" width="240" height="3" rx="1.5"/>
+      <rect x="250" y="755" width="160" height="3" rx="1.5"/>
+      <rect x="1180" y="690" width="170" height="3" rx="1.5"/>
+    </g>
+
+    <!-- subtle top gradient -->
+    <rect x="180" y="160" width="1240" height="130" fill="#0d0b20" fill-opacity="0.28"/>
+
+    <!-- player bar -->
+    <rect x="242" y="706" width="1116" height="82" rx="22" fill="#0b0c1a" fill-opacity="0.78"/>
+    <rect x="242.5" y="706.5" width="1115" height="81" rx="21.5" stroke="#ffffff" stroke-opacity="0.14"/>
+    <circle cx="292" cy="747" r="21" fill="#ffffff" fill-opacity="0.14"/>
+    <path d="M286 738L303 747L286 756V738Z" fill="#ffffff"/>
+    <rect x="330" y="731" width="160" height="9" rx="4.5" fill="#ffffff" fill-opacity="0.16"/>
+    <rect x="330" y="731" width="98" height="9" rx="4.5" fill="url(#progress)"/>
+    <circle cx="428" cy="735.5" r="7" fill="#ffffff"/>
+    <text x="520" y="753" fill="#ffffff" fill-opacity="0.65" font-family="Segoe UI, sans-serif" font-size="13">02:14 / 04:02</text>
+    <g fill="#ffffff" fill-opacity="0.55">
+      <rect x="1240" y="740" width="16" height="14" rx="3"/>
+      <path d="M1276 754V740L1284 747L1276 754Z"/>
+    </g>
+  </g>
+</svg>
