@@ -21,17 +21,27 @@ npm run signal      # só a sinalização
 ## Site no ar
 
 - **Site:** https://tdg-compartilhar-tela.gabrielfariasnh.workers.dev/
+- **ADMIN:** https://tdg-compartilhar-tela.gabrielfariasnh.workers.dev/admin
 - **Sinalização:** `wss://tdg-sinal.gabrielfariasnh.workers.dev`
+- **API:** `https://tdg-api.gabrielfariasnh.workers.dev`
+- **Código:** https://github.com/Fariastr/tdg-compartilhar-tela
 - Exemplo de sala: https://tdg-compartilhar-tela.gabrielfariasnh.workers.dev/sala/TDG-R2HA
 
-O site é um Worker com **assets estáticos** e `not_found_handling: single-page-application`, então links `/sala/XXXX` abertos diretamente funcionam. A sinalização é um segundo Worker com um **Durable Object por sala** (`worker/index.mjs`), usando WebSocket Hibernation — presença, tranca e offer/answer/ICE são replicados exatamente como no servidor local.
+O site é um Worker com **assets estáticos** e `not_found_handling: single-page-application`, então links `/sala/XXXX` abertos diretamente funcionam. A sinalização é um segundo Worker com um **Durable Object por sala** (`worker/index.mjs`), usando WebSocket Hibernation — presença, tranca e offer/answer/ICE são replicados exatamente como no servidor local. O painel admin usa um terceiro Worker (`worker-api/index.mjs`) com banco **D1**: senha com hash, notificações, salas públicas e textos valem para todos os visitantes.
 
-Para publicar uma atualização:
+## Publicar uma atualização
+
+Basta dar `git push` na branch `main`. O GitHub Actions (`.github/workflows/deploy.yml`) compila e publica os três Workers automaticamente. Os segredos do repositório são `CLOUDFLARE_API_TOKEN` e `CLOUDFLARE_ACCOUNT_ID`.
+
+Para publicar manualmente:
 
 ```bash
-npm run build                         # com VITE_WS_URL apontando para o Worker
-npm run site:deploy                   # site (SPA)
-npm run signal:deploy                 # sinalização (se mudou o worker/index.mjs)
+$env:VITE_API_URL = "https://tdg-api.gabrielfariasnh.workers.dev"
+$env:VITE_WS_URL = "wss://tdg-sinal.gabrielfariasnh.workers.dev"
+npm run build
+npm run site:deploy
+npm run signal:deploy
+npm run api:deploy
 ```
 
 ## O que já está pronto
@@ -50,7 +60,7 @@ npm run signal:deploy                 # sinalização (se mudou o worker/index.m
 - Presença real: quem está na sala e quem está transmitindo
 - Nome opcional ao entrar; se não escolhido, um apelido engraçado é sorteado
 - Painel admin em `/admin` (também por `/?admin=1` ou `#/admin`)
-- Autenticação do painel pronta para trocar entre **local** e **API**
+- Autenticação do painel com API compartilhada (modo local disponível como fallback)
 
 ## Como funciona a transmissão
 
