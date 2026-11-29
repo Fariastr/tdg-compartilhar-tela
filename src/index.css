@@ -89,6 +89,15 @@ button {
   -webkit-backdrop-filter: blur(22px) saturate(140%);
 }
 
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 .glass-hover {
   transition:
     transform 0.5s cubic-bezier(0.22, 1, 0.36, 1),
@@ -245,7 +254,7 @@ button {
   box-shadow:
     0 40px 120px rgba(0, 0, 0, 0.65),
     0 0 0 1px rgba(255, 255, 255, 0.12),
-    0 0 90px rgba(102, 88, 224, 0.15);
+    0 0 90px rgba(70, 130, 255, 0.12);
 }
 
 .icon-button {

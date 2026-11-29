@@ -89,7 +89,15 @@ function StreamTile({
     if (video.srcObject !== item.stream) video.srcObject = item.stream
     video.volume = item.local ? 0 : volume
     video.muted = item.local || volume === 0
-    void video.play().catch(() => {})
+    const play = () => void video.play().catch(() => {})
+    play()
+    // As tracks remotas podem chegar depois do elemento: tenta de novo quando houver mídia.
+    video.addEventListener('loadedmetadata', play)
+    video.addEventListener('canplay', play)
+    return () => {
+      video.removeEventListener('loadedmetadata', play)
+      video.removeEventListener('canplay', play)
+    }
   }, [item.stream, item.local, volume])
 
   const stop = (event: React.MouseEvent | React.PointerEvent) => event.stopPropagation()
@@ -106,10 +114,10 @@ function StreamTile({
           onSelect()
         }
       }}
-      className={`group relative overflow-hidden bg-[#0b0c18] ${
+      className={`group relative overflow-hidden bg-[linear-gradient(160deg,#090d1a,#04060d)] ${
         big ? 'h-full w-full rounded-[24px]' : 'aspect-video w-full shrink-0 rounded-[18px]'
       } ${onSelect ? 'cursor-pointer' : ''} ${
-        selected && !big ? 'ring-2 ring-[#a99cff]/70' : 'ring-1 ring-white/10'
+        selected && !big ? 'ring-2 ring-[#7fdcff]/60' : 'ring-1 ring-white/10'
       }`}
     >
       <video
@@ -118,7 +126,7 @@ function StreamTile({
         playsInline
         className="absolute inset-0 h-full w-full object-contain"
       />
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#070812]/70 via-transparent to-[#070812]/40" />
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#04060d]/85 via-transparent to-[#04060d]/50" />
 
       <div
         className={`absolute left-3 top-3 flex items-center gap-2 rounded-full border border-white/15 bg-[#0b0c17]/70 backdrop-blur-xl ${
@@ -448,9 +456,10 @@ export function Room({ code, initialPassword, onExit, onIdentify }: Props) {
           <div
             className="stage-frame enter delay-2 flex h-full max-h-[calc(100dvh-245px)] w-full max-w-[1180px] flex-col gap-3 md:flex-row"
           >
-            <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-[24px] bg-[#0b0c18] ring-1 ring-inset ring-white/15">
+            <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-[24px] bg-[linear-gradient(160deg,#090d1a,#04060d)] ring-1 ring-inset ring-white/15">
               {spotlight ? (
                 <StreamTile
+                  key={spotlight.id}
                   item={spotlight}
                   big
                   volume={volumeOf(spotlight.id)}
@@ -461,15 +470,15 @@ export function Room({ code, initialPassword, onExit, onIdentify }: Props) {
                   <RippleDistortion
                     src="/screen-mock.svg"
                     className="absolute inset-0 h-full w-full rounded-[24px]"
-                    strength={0.4}
+                    strength={0.3}
                     swirl={0.22}
                     rings={2}
                     spread={2.4}
                     fade={3}
                     spacing={18}
-                    glint={0.08}
-                    tint="#8b7cff"
-                    tintAmount={0.05}
+                    glint={0.1}
+                    tint="#7fdcff"
+                    tintAmount={0.1}
                     grayscale={false}
                     trigger="both"
                     clickStrength={0.7}

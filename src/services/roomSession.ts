@@ -33,7 +33,9 @@ type PeerLink = {
   polite: boolean
   makingOffer: boolean
   ignoreOffer: boolean
+  settingRemoteAnswer: boolean
   pendingIce: RTCIceCandidateInit[]
+  queue: Promise<void>
 }
 
 const MAX_SCREENS = 4
@@ -42,6 +44,10 @@ const QUALITY: Record<QualityLabel, { bitrate: number; frameRate: number }> = {
   Nítida: { bitrate: 2_500_000, frameRate: 30 },
   Equilibrada: { bitrate: 1_200_000, frameRate: 24 },
   'Mais leve': { bitrate: 500_000, frameRate: 15 },
+}
+
+function hasLiveVideo(stream: MediaStream) {
+  return stream.getVideoTracks().some((track) => track.readyState === 'live')
 }
 
 function makeId() {
@@ -85,6 +91,10 @@ export class RoomSession {
     this.signal = new WebSocketSignal(code, this.id, this.name, {
       onMessage: (message) => this.handle(message),
       onStatus: (status) => callbacks.onStatus(status),
+      onOpen: () => {
+        this.broadcastState()
+        if (this.localStream) this.syncTracks()
+      },
     })
   }
 
@@ -97,7 +107,11 @@ export class RoomSession {
   }
 
   get screenCount() {
-    return (this.localStream ? 1 : 0) + this.remoteStreams.size
+    let count = this.localStream && hasLiveVideo(this.localStream) ? 1 : 0
+    this.remoteStreams.forEach((entry, id) => {
+      if (this.clients.get(id)?.sharing !== false && hasLiveVideo(entry.stream)) count += 1
+    })
+    return count
   }
 
   identify(name: string) {
@@ -122,13 +136,13 @@ export class RoomSession {
     let stream: MediaStream
     try {
       stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 30, max: 30 } },
+        video: { frameRate: { ideal: 24, max: 24 } },
         audio: true,
       })
     } catch (error) {
       if (isIgnorableCaptureError(error) || !navigator.mediaDevices?.getDisplayMedia) throw error
       stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 30, max: 30 } },
+        video: { frameRate: { ideal: 24, max: 24 } },
         audio: false,
       })
     }
@@ -227,6 +241,7 @@ export class RoomSession {
     this.clients.set(id, { ...previous, ...info })
     const entry = this.remoteStreams.get(id)
     if (entry && info.name) entry.name = info.name
+    if (info.sharing === false && entry) this.closeLink(id)
     this.emitPeers()
     this.emitStreams()
   }
@@ -234,7 +249,6 @@ export class RoomSession {
   private forget(id: string) {
     this.clients.delete(id)
     this.closeLink(id)
-    if (this.remoteStreams.delete(id)) this.emitStreams()
     this.emitPeers()
   }
 
@@ -250,10 +264,11 @@ export class RoomSession {
 
   private emitStreams() {
     const list: SharedStream[] = []
-    if (this.localStream) {
+    if (this.localStream && hasLiveVideo(this.localStream)) {
       list.push({ id: this.id, name: this.name || 'Você', stream: this.localStream, local: true })
     }
     this.remoteStreams.forEach((entry, id) => {
+      if (this.clients.get(id)?.sharing === false || !hasLiveVideo(entry.stream)) return
       list.push({ id, name: entry.name, stream: entry.stream, local: false })
     })
     this.callbacks.onStreams(list.slice(0, MAX_SCREENS))
@@ -264,15 +279,23 @@ export class RoomSession {
     const from = String(message.from ?? '')
     if (from === this.id) return
     if (!from && message.type !== 'peers' && message.type !== 'lock-state') return
+    // O servidor replica para todos: cada mensagem WebRTC só vale para o destinatário.
+    if (
+      (message.type === 'description' || message.type === 'candidate') &&
+      message.to !== this.id
+    ) return
 
     switch (message.type) {
       case 'peers': {
         const peers = Array.isArray(message.peers) ? message.peers : []
         peers.forEach((peer) => {
           if (peer && typeof peer === 'object') {
-            const item = peer as { id?: unknown; name?: unknown }
+            const item = peer as { id?: unknown; name?: unknown; sharing?: unknown }
             if (typeof item.id === 'string') {
-              this.remember(item.id, { name: String(item.name ?? 'Alguém') })
+              this.remember(item.id, {
+                name: String(item.name ?? 'Alguém'),
+                sharing: typeof item.sharing === 'boolean' ? item.sharing : undefined,
+              })
             }
           }
         })
@@ -304,10 +327,12 @@ export class RoomSession {
         if (this.remoteStreams.delete(from)) this.emitStreams()
         break
       case 'description':
-        void this.handleDescription(from, message.description as RTCSessionDescriptionInit)
+        void this.enqueue(from, () =>
+          this.handleDescription(from, message.description as RTCSessionDescriptionInit))
         break
       case 'candidate':
-        void this.handleCandidate(from, message.candidate as RTCIceCandidateInit)
+        void this.enqueue(from, () =>
+          this.handleCandidate(from, message.candidate as RTCIceCandidateInit))
         break
       case 'lock-state':
         this.locked = Boolean(message.locked)
@@ -338,29 +363,38 @@ export class RoomSession {
     }
   }
 
+  private enqueue(id: string, task: () => Promise<void>) {
+    const link = this.getLink(id)
+    link.queue = link.queue.then(task, task)
+    return link.queue
+  }
+
   private getLink(id: string) {
     const existing = this.links.get(id)
     if (existing) return existing
 
     const pc = new RTCPeerConnection({
       iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+      iceCandidatePoolSize: 2,
     })
     const link: PeerLink = {
       pc,
       polite: this.id.localeCompare(id) < 0,
       makingOffer: false,
       ignoreOffer: false,
+      settingRemoteAnswer: false,
       pendingIce: [],
+      queue: Promise.resolve(),
     }
     this.links.set(id, link)
 
     pc.onnegotiationneeded = async () => {
+      if (this.disposed || this.links.get(id) !== link) return
       try {
         link.makingOffer = true
         await pc.setLocalDescription()
-        if (pc.localDescription) {
-          this.send({ type: 'description', to: id, description: pc.localDescription.toJSON() })
-        }
+        if (this.disposed || this.links.get(id) !== link || !pc.localDescription) return
+        this.send({ type: 'description', to: id, description: pc.localDescription.toJSON() })
       } catch {
         // Renegociação será tentada novamente pelo navegador.
       } finally {
@@ -369,9 +403,8 @@ export class RoomSession {
     }
 
     pc.onicecandidate = (event) => {
-      if (event.candidate) {
-        this.send({ type: 'candidate', to: id, candidate: event.candidate.toJSON() })
-      }
+      if (!event.candidate || this.disposed || this.links.get(id) !== link) return
+      this.send({ type: 'candidate', to: id, candidate: event.candidate.toJSON() })
     }
 
     pc.ontrack = (event) => {
@@ -383,13 +416,18 @@ export class RoomSession {
         }
         this.remoteStreams.set(id, entry)
       }
+      const current = entry
+      const addTrack = (track: MediaStreamTrack) => {
+        current.stream.getTracks()
+          .filter((old) => old.kind === track.kind && old !== track)
+          .forEach((old) => current.stream.removeTrack(old))
+        if (!current.stream.getTracks().includes(track)) current.stream.addTrack(track)
+      }
       const incoming = event.streams[0]
       if (incoming) {
-        incoming.getTracks().forEach((track) => {
-          if (!entry!.stream.getTracks().includes(track)) entry!.stream.addTrack(track)
-        })
-      } else if (!entry.stream.getTracks().includes(event.track)) {
-        entry.stream.addTrack(event.track)
+        incoming.getTracks().forEach(addTrack)
+      } else {
+        addTrack(event.track)
       }
       this.emitPeers()
       this.emitStreams()
@@ -438,38 +476,45 @@ export class RoomSession {
   }
 
   private async handleDescription(id: string, description?: RTCSessionDescriptionInit) {
-    if (!description?.type || !description.sdp) return
+    if (!description?.type || !description.sdp || this.disposed) return
     const link = this.getLink(id)
+    link.ignoreOffer = false
+    const isAnswer = description.type === 'answer'
     const readyForOffer =
-      !link.makingOffer &&
-      (link.pc.signalingState === 'stable' ||
-        Boolean((link.pc as RTCPeerConnection & { isSettingRemoteAnswerPending?: boolean })
-          .isSettingRemoteAnswerPending))
+      !link.makingOffer && (link.pc.signalingState === 'stable' || link.settingRemoteAnswer)
     const collision = description.type === 'offer' && !readyForOffer
-    link.ignoreOffer = !link.polite && collision
-    if (link.ignoreOffer) return
+    if (!link.polite && collision) {
+      link.ignoreOffer = true
+      return
+    }
 
     try {
+      if (isAnswer) link.settingRemoteAnswer = true
       await link.pc.setRemoteDescription(description)
+      if (this.disposed || this.links.get(id) !== link) return
       if (description.type === 'offer') {
         await link.pc.setLocalDescription()
-        if (link.pc.localDescription) {
-          this.send({
-            type: 'description',
-            to: id,
-            description: link.pc.localDescription.toJSON(),
-          })
-        }
+        if (this.disposed || this.links.get(id) !== link || !link.pc.localDescription) return
+        this.send({
+          type: 'description',
+          to: id,
+          description: link.pc.localDescription.toJSON(),
+        })
       }
       await this.flushIce(link)
     } catch {
-      if (!link.ignoreOffer) this.closeLink(id)
+      // Descarta só esta descrição: fechar o link deixaria um tile preto.
+    } finally {
+      if (isAnswer) link.settingRemoteAnswer = false
     }
   }
 
   private async handleCandidate(id: string, candidate?: RTCIceCandidateInit) {
-    if (!candidate) return
+    if (!candidate || this.disposed) return
     const link = this.getLink(id)
+    if (link.ignoreOffer) return
+    const ufrag = link.pc.remoteDescription?.sdp?.match(/a=ice-ufrag:(.+)/)?.[1]
+    if (candidate.usernameFragment && ufrag && candidate.usernameFragment !== ufrag) return
     if (!link.pc.remoteDescription) {
       link.pendingIce.push(candidate)
       return
@@ -477,9 +522,7 @@ export class RoomSession {
     try {
       await link.pc.addIceCandidate(candidate)
     } catch {
-      if (!link.ignoreOffer) {
-        // Candidato inválido: descarta sem derrubar a conexão.
-      }
+      // Candidato inválido ou de geração antiga: descarta sem derrubar o link.
     }
   }
 
@@ -520,5 +563,6 @@ export class RoomSession {
   private closeLink(id: string) {
     this.links.get(id)?.pc.close()
     this.links.delete(id)
+    if (this.remoteStreams.delete(id)) this.emitStreams()
   }
 }

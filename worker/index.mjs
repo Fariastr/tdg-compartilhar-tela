@@ -6,9 +6,8 @@ import { DurableObject } from 'cloudflare:workers'
  * o mesmo estado de presença, tranca e mensagens WebRTC.
  */
 export class RoomDurableObject extends DurableObject {
-  async fetch(request, env) {
+  async fetch(request) {
     const url = new URL(request.url)
-    this.env = env
 
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
       return new Response('Sinalização TDG: WebSocket necessário.', {
@@ -18,7 +17,6 @@ export class RoomDurableObject extends DurableObject {
     }
 
     const room = url.searchParams.get('room')?.trim() || ''
-    this.room = room
     const id = url.searchParams.get('id')?.trim() || ''
     const name = (url.searchParams.get('name')?.trim() || 'Alguém').slice(0, 60)
 
@@ -33,7 +31,7 @@ export class RoomDurableObject extends DurableObject {
     const [client, server] = Object.values(pair)
 
     this.ctx.acceptWebSocket(server)
-    server.serializeAttachment({ id, name })
+    server.serializeAttachment({ id, name, room, sharing: false })
 
     // Uma nova conexão com o mesmo id substitui a anterior.
     for (const socket of this.ctx.getWebSockets()) {
@@ -45,13 +43,13 @@ export class RoomDurableObject extends DurableObject {
     this.send(server, { type: 'peers', peers: this.peers(id) })
     this.send(server, { type: 'lock-state', locked: await this.isLocked() })
     this.broadcast({ type: 'join', from: id, name }, id)
-    this.ctx.waitUntil(this.syncPresence())
+    this.ctx.waitUntil(this.syncPresence(room))
 
     return new Response(null, { status: 101, webSocket: client })
   }
 
   async webSocketMessage(socket, raw) {
-    const attachment = socket.deserializeAttachment() ?? {}
+    let attachment = socket.deserializeAttachment() ?? {}
     const id = String(attachment.id ?? '')
     if (!id) return
 
@@ -66,7 +64,18 @@ export class RoomDurableObject extends DurableObject {
     if (message.type === 'rename') {
       const name = String(message.name || attachment.name || 'Alguém').slice(0, 60)
       socket.serializeAttachment({ ...attachment, name })
+      attachment = { ...attachment, name }
       message.name = name
+    }
+
+    if (message.type === 'state' && typeof message.sharing === 'boolean') {
+      socket.serializeAttachment({ ...attachment, sharing: message.sharing })
+      attachment = { ...attachment, sharing: message.sharing }
+    }
+    if (message.type === 'share-start' || message.type === 'share-stop') {
+      const sharing = message.type === 'share-start'
+      socket.serializeAttachment({ ...attachment, sharing })
+      attachment = { ...attachment, sharing }
     }
 
     if (message.type === 'lock-state') {
@@ -75,12 +84,23 @@ export class RoomDurableObject extends DurableObject {
       await this.ctx.storage.put('lockedBy', locked ? id : '')
     }
 
+    // WebRTC é point-to-point: mensagens com destinatário não são replicadas para a sala.
+    if (typeof message.to === 'string' && message.to) {
+      for (const peer of this.ctx.getWebSockets()) {
+        if (peer.deserializeAttachment()?.id === message.to) {
+          this.send(peer, { ...message, from: id })
+        }
+      }
+      return
+    }
+
     this.broadcast({ ...message, from: id }, id)
   }
 
   async webSocketClose(socket, code, reason, _wasClean) {
     const attachment = socket.deserializeAttachment() ?? {}
     const id = String(attachment.id ?? '')
+    const room = String(attachment.room ?? '')
 
     if (id && (await this.ctx.storage.get('lockedBy')) === id) {
       await this.ctx.storage.put('locked', false)
@@ -89,7 +109,7 @@ export class RoomDurableObject extends DurableObject {
     }
 
     if (id) this.broadcast({ type: 'leave', from: id }, id)
-    this.ctx.waitUntil(this.syncPresence(socket))
+    this.ctx.waitUntil(this.syncPresence(room, socket))
 
     if (code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code)) {
       socket.close(code, reason)
@@ -123,7 +143,11 @@ export class RoomDurableObject extends DurableObject {
       .getWebSockets()
       .map((socket) => socket.deserializeAttachment() ?? {})
       .filter((peer) => peer.id && peer.id !== exceptId)
-      .map((peer) => ({ id: peer.id, name: peer.name || 'Alguém' }))
+      .map((peer) => ({
+        id: peer.id,
+        name: peer.name || 'Alguém',
+        sharing: Boolean(peer.sharing),
+      }))
   }
 
   peopleCount(excludeSocket = null) {
@@ -137,9 +161,9 @@ export class RoomDurableObject extends DurableObject {
   }
 
   /** Mantém o card do site sincronizado com a presença real da sala. */
-  async syncPresence(excludeSocket = null) {
+  async syncPresence(room, excludeSocket = null) {
     const token = this.env?.ROOMS_SYNC_TOKEN
-    if (!token || !this.room) return
+    if (!token || !room) return
 
     const people = this.peopleCount(excludeSocket)
     try {
@@ -149,7 +173,7 @@ export class RoomDurableObject extends DurableObject {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ code: this.room, people, live: people > 0 }),
+        body: JSON.stringify({ code: room, people, live: people > 0 }),
       })
     } catch {
       // A sinalização continua funcionando mesmo se a API estiver fora.

@@ -8,7 +8,16 @@ export type SignalStatus = 'connecting' | 'online' | 'offline'
 type Handlers = {
   onMessage: (message: SignalMessage) => void
   onStatus: (status: SignalStatus) => void
+  onOpen?: () => void
 }
+
+const QUEUED_TYPES = new Set([
+  'state',
+  'share-start',
+  'share-stop',
+  'lock-state',
+  'rename',
+])
 
 const configured = import.meta.env.VITE_WS_URL?.trim()
 
@@ -24,6 +33,7 @@ export class WebSocketSignal {
   private readonly handlers: Handlers
   private name: string
   private socket: WebSocket | null = null
+  private outbox: Record<string, unknown>[] = []
   private retry: number | null = null
   private attempt = 0
   private closed = false
@@ -43,7 +53,10 @@ export class WebSocketSignal {
   send(message: Record<string, unknown>) {
     if (this.socket?.readyState === WebSocket.OPEN) {
       this.socket.send(JSON.stringify(message))
+      return
     }
+    // Enquanto reconecta, guarda apenas o estado atual; SDP antigo não deve ser reenviado.
+    if (QUEUED_TYPES.has(String(message.type))) this.outbox.push(message)
   }
 
   close() {
@@ -72,6 +85,10 @@ export class WebSocketSignal {
     this.socket.onopen = () => {
       this.attempt = 0
       this.handlers.onStatus('online')
+      this.outbox.splice(0).forEach((message) => {
+        this.socket?.send(JSON.stringify(message))
+      })
+      this.handlers.onOpen?.()
       this.send({ type: 'rename', name: this.name || 'Alguém' })
     }
 
@@ -96,7 +113,7 @@ export class WebSocketSignal {
 
   private scheduleRetry() {
     if (this.closed || this.retry !== null) return
-    const delay = Math.min(1000 * 2 ** this.attempt, 5000)
+    const delay = Math.min(250 * 2 ** this.attempt, 2000)
     this.attempt += 1
     this.retry = window.setTimeout(() => {
       this.retry = null

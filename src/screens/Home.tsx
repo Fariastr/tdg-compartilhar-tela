@@ -181,10 +181,10 @@ export function Home({ settings, rooms, onCreate, onJoin, onSettingsChange }: Pr
                 </span>
               </div>
 
-              <div className="flex flex-col gap-2.5 lg:max-h-[352px] lg:overflow-y-auto lg:pr-1">
+              <div className="no-scrollbar flex flex-col gap-2.5 lg:max-h-[352px] lg:overflow-y-auto">
                 {rooms.map((room, index) => (
                   <button
-                    key={`${room.code}-${index}`}
+                    key={room.code}
                     type="button"
                     onClick={() => onJoin(room.code)}
                     className={`enter ${['delay-2', 'delay-3', 'delay-4', 'delay-5'][index] ?? 'delay-5'} group flex w-full items-center gap-3 rounded-[19px] border border-white/[0.06] bg-white/[0.025] p-3 text-left transition-all duration-300 hover:-translate-y-0.5 hover:border-white/20 hover:bg-white/[0.075] hover:shadow-[0_14px_30px_rgba(0,0,0,0.3)]`}
