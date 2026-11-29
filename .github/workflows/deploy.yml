@@ -21,8 +21,8 @@ jobs:
 
       - name: Compilar site
         env:
-          VITE_API_URL: https://tdg-api.gabrielfariasnh.workers.dev
-          VITE_WS_URL: wss://tdg-sinal.gabrielfariasnh.workers.dev
+          VITE_API_URL: https://api.tdgtela.xyz
+          VITE_WS_URL: wss://sinal.tdgtela.xyz
         run: npm run build
 
       - name: Publicar site, sinalização e API

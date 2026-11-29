@@ -20,12 +20,13 @@ npm run signal      # só a sinalização
 
 ## Site no ar
 
-- **Site:** https://tdg-compartilhar-tela.gabrielfariasnh.workers.dev/
-- **ADMIN:** https://tdg-compartilhar-tela.gabrielfariasnh.workers.dev/admin
-- **Sinalização:** `wss://tdg-sinal.gabrielfariasnh.workers.dev`
-- **API:** `https://tdg-api.gabrielfariasnh.workers.dev`
+- **Site:** https://tdgtela.xyz/
+- **ADMIN:** https://tdgtela.xyz/admin
+- **Sinalização:** `wss://sinal.tdgtela.xyz`
+- **API:** `https://api.tdgtela.xyz`
 - **Código:** https://github.com/Fariastr/tdg-compartilhar-tela
-- Exemplo de sala: https://tdg-compartilhar-tela.gabrielfariasnh.workers.dev/sala/TDG-R2HA
+- Exemplo de sala: https://tdgtela.xyz/sala/TDG-R2HA
+- URLs antigas (`*.workers.dev`) continuam funcionando.
 
 O site é um Worker com **assets estáticos** e `not_found_handling: single-page-application`, então links `/sala/XXXX` abertos diretamente funcionam. A sinalização é um segundo Worker com um **Durable Object por sala** (`worker/index.mjs`), usando WebSocket Hibernation — presença, tranca e offer/answer/ICE são replicados exatamente como no servidor local. O painel admin usa um terceiro Worker (`worker-api/index.mjs`) com banco **D1**: senha com hash, notificações, salas públicas e textos valem para todos os visitantes.
 
@@ -36,8 +37,8 @@ Basta dar `git push` na branch `main`. O GitHub Actions (`.github/workflows/depl
 Para publicar manualmente:
 
 ```bash
-$env:VITE_API_URL = "https://tdg-api.gabrielfariasnh.workers.dev"
-$env:VITE_WS_URL = "wss://tdg-sinal.gabrielfariasnh.workers.dev"
+$env:VITE_API_URL = "https://api.tdgtela.xyz"
+$env:VITE_WS_URL = "wss://sinal.tdgtela.xyz"
 npm run build
 npm run site:deploy
 npm run signal:deploy
