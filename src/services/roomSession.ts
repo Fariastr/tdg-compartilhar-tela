@@ -187,10 +187,19 @@ export class RoomSession {
       })
     } catch (error) {
       if (isIgnorableCaptureError(error) || !navigator.mediaDevices?.getDisplayMedia) throw error
-      stream = await navigator.mediaDevices.getDisplayMedia({
-        video: videoConstraints,
-        audio: false,
-      })
+      try {
+        // Navegador sem os ajustes finos de áudio: tenta o áudio padrão antes de desistir dele.
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: videoConstraints,
+          audio: true,
+        })
+      } catch (fallbackError) {
+        if (isIgnorableCaptureError(fallbackError)) throw fallbackError
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: videoConstraints,
+          audio: false,
+        })
+      }
     }
 
     if (this.disposed) {
