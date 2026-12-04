@@ -24,6 +24,8 @@ export type IconName =
   | 'bell'
   | 'volume'
   | 'mute'
+  | 'maximize'
+  | 'minimize'
 
 type Props = SVGProps<SVGSVGElement> & {
   name: IconName
@@ -105,6 +107,16 @@ const paths: Record<IconName, React.ReactNode> = {
     <>
       <path d="M5 9.5h3.2L12.5 6v12L8.2 14.5H5z" />
       <path d="M16 9.5l5 5M21 9.5l-5 5" />
+    </>
+  ),
+  maximize: (
+    <>
+      <path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" />
+    </>
+  ),
+  minimize: (
+    <>
+      <path d="M9 4v5H4M15 4v5h5M20 15h-5v5M4 15h5v5" />
     </>
   ),
   check: <path d="M5 12.6l4.4 4.4L19 7.4" />,

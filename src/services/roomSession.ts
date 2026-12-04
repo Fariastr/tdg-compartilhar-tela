@@ -36,6 +36,11 @@ type PeerLink = {
   settingRemoteAnswer: boolean
   pendingIce: RTCIceCandidateInit[]
   queue: Promise<void>
+  scale: number
+  bitrateFactor: number
+  cpuHits: number
+  bandwidthHits: number
+  stableHits: number
 }
 
 const MAX_SCREENS = 4
@@ -46,6 +51,7 @@ type QualitySettings = {
   maxHeight: number
   contentHint: 'motion' | 'detail'
   degradation: RTCDegradationPreference
+  priority: RTCPriorityType
 }
 
 const QUALITY: Record<QualityLabel, QualitySettings> = {
@@ -55,6 +61,7 @@ const QUALITY: Record<QualityLabel, QualitySettings> = {
     maxHeight: 1080,
     contentHint: 'motion',
     degradation: 'maintain-framerate',
+    priority: 'high',
   },
   Nítida: {
     bitrate: 4_000_000,
@@ -62,6 +69,7 @@ const QUALITY: Record<QualityLabel, QualitySettings> = {
     maxHeight: 1080,
     contentHint: 'detail',
     degradation: 'balanced',
+    priority: 'medium',
   },
   Equilibrada: {
     bitrate: 2_000_000,
@@ -69,6 +77,7 @@ const QUALITY: Record<QualityLabel, QualitySettings> = {
     maxHeight: 720,
     contentHint: 'detail',
     degradation: 'balanced',
+    priority: 'medium',
   },
   'Mais leve': {
     bitrate: 700_000,
@@ -76,6 +85,7 @@ const QUALITY: Record<QualityLabel, QualitySettings> = {
     maxHeight: 540,
     contentHint: 'detail',
     degradation: 'balanced',
+    priority: 'low',
   },
 }
 
@@ -116,6 +126,7 @@ export class RoomSession {
   private password = ''
   private quality: QualityLabel = 'Equilibrada'
   private disposed = false
+  private adaptiveTimer: number | null = null
 
   constructor(code: string, callbacks: Callbacks) {
     this.code = code
@@ -219,6 +230,7 @@ export class RoomSession {
     if (audioTrack) audioTrack.contentHint = 'music'
     this.applyQuality()
     this.syncTracks()
+    this.startAdaptiveMonitor()
     this.signal.send({ type: 'share-start', name: this.name || 'Alguém' })
     this.broadcastState()
     this.emitPeers()
@@ -228,6 +240,7 @@ export class RoomSession {
 
   stopSharing() {
     if (!this.localStream) return
+    this.stopAdaptiveMonitor()
     this.localStream.getTracks().forEach((track) => track.stop())
     this.localStream = null
     this.syncTracks()
@@ -239,6 +252,14 @@ export class RoomSession {
 
   setQuality(quality: QualityLabel) {
     this.quality = quality
+    // Um novo preset começa do zero: descarta reduções adaptativas antigas.
+    this.links.forEach((link) => {
+      link.scale = 1
+      link.bitrateFactor = 1
+      link.cpuHits = 0
+      link.bandwidthHits = 0
+      link.stableHits = 0
+    })
     this.applyQuality()
   }
 
@@ -272,6 +293,7 @@ export class RoomSession {
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    this.stopAdaptiveMonitor()
     this.signal.send({ type: 'leave' })
     this.signal.close()
     this.pendingUnlock.forEach(({ resolve, timer }) => {
@@ -435,6 +457,7 @@ export class RoomSession {
     const pc = new RTCPeerConnection({
       iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
       iceCandidatePoolSize: 2,
+      bundlePolicy: 'max-bundle',
     })
     const link: PeerLink = {
       pc,
@@ -444,6 +467,11 @@ export class RoomSession {
       settingRemoteAnswer: false,
       pendingIce: [],
       queue: Promise.resolve(),
+      scale: 1,
+      bitrateFactor: 1,
+      cpuHits: 0,
+      bandwidthHits: 0,
+      stableHits: 0,
     }
     this.links.set(id, link)
 
@@ -494,7 +522,7 @@ export class RoomSession {
 
     if (this.localStream) {
       this.addLocalTracks(pc)
-      this.applyQualityToPeer(pc)
+      this.applyQualityToPeer(pc, link)
     }
     return link
   }
@@ -553,7 +581,7 @@ export class RoomSession {
         })
       }
       // Só reconfigura o encoder quando as tracks mudaram; evita engasgos durante o jogo.
-      if (changed) this.applyQualityToPeer(link.pc)
+      if (changed) this.applyQualityToPeer(link.pc, link)
     })
   }
 
@@ -630,16 +658,18 @@ export class RoomSession {
         })
         .catch(() => {})
     }
-    this.links.forEach((link) => this.applyQualityToPeer(link.pc))
+    this.links.forEach((link) => this.applyQualityToPeer(link.pc, link))
   }
 
-  private applyQualityToPeer(pc: RTCPeerConnection) {
+  private applyQualityToPeer(pc: RTCPeerConnection, link?: PeerLink) {
     const settings = QUALITY[this.quality] ?? QUALITY.Equilibrada
     const sourceHeight = this.localStream?.getVideoTracks()[0]?.getSettings().height ?? 0
-    const scale =
+    const baseScale =
       sourceHeight > settings.maxHeight
         ? Math.min(4, sourceHeight / settings.maxHeight)
         : 1
+    const scale = Math.min(4, baseScale * (link?.scale ?? 1))
+    const bitrate = Math.round(settings.bitrate * (link?.bitrateFactor ?? 1))
     pc.getSenders().forEach((sender) => {
       if (sender.track?.kind !== 'video') return
       try {
@@ -647,15 +677,89 @@ export class RoomSession {
         if (!params.encodings?.length) params.encodings = [{}]
         params.degradationPreference = settings.degradation
         params.encodings.forEach((encoding) => {
-          encoding.maxBitrate = settings.bitrate
+          encoding.maxBitrate = bitrate
           encoding.maxFramerate = settings.frameRate
           encoding.scaleResolutionDownBy = scale
+          encoding.priority = settings.priority
         })
         void sender.setParameters(params).catch(() => {})
       } catch {
         // Ajuste fino: não interrompe a transmissão se falhar.
       }
     })
+  }
+
+  private startAdaptiveMonitor() {
+    this.stopAdaptiveMonitor()
+    this.adaptiveTimer = window.setInterval(() => {
+      void this.sampleAdaptive()
+    }, 4000)
+  }
+
+  private stopAdaptiveMonitor() {
+    if (this.adaptiveTimer === null) return
+    window.clearInterval(this.adaptiveTimer)
+    this.adaptiveTimer = null
+  }
+
+  /**
+   * Ajusta resolução/bitrate conforme o motivo real de limitação reportado pelo encoder.
+   * Evita que a máquina ou a rede engasguem durante jogos, sem trocar de preset.
+   */
+  private async sampleAdaptive() {
+    if (this.disposed || !this.localStream) return
+    for (const link of this.links.values()) {
+      if (link.pc.connectionState === 'closed') continue
+      let reason: string | undefined
+      try {
+        const stats = await link.pc.getStats()
+        stats.forEach((report) => {
+          const entry = report as RTCStats & {
+            kind?: string
+            qualityLimitationReason?: string
+          }
+          if (entry.type === 'outbound-rtp' && entry.kind === 'video') {
+            reason = entry.qualityLimitationReason
+          }
+        })
+      } catch {
+        continue
+      }
+      if (!reason) continue
+
+      let changed = false
+      if (reason === 'cpu') {
+        link.cpuHits += 1
+        link.bandwidthHits = 0
+        link.stableHits = 0
+        if (link.cpuHits >= 2 && link.scale < 2) {
+          link.scale = Math.min(2, link.scale * 1.25)
+          link.cpuHits = 0
+          changed = true
+        }
+      } else if (reason === 'bandwidth') {
+        link.bandwidthHits += 1
+        link.cpuHits = 0
+        link.stableHits = 0
+        if (link.bandwidthHits >= 2 && link.bitrateFactor > 0.45) {
+          link.bitrateFactor = Math.max(0.45, link.bitrateFactor * 0.75)
+          link.bandwidthHits = 0
+          changed = true
+        }
+      } else {
+        link.cpuHits = 0
+        link.bandwidthHits = 0
+        link.stableHits += 1
+        // Só recupera depois de 3 leituras boas seguidas, para não oscilar.
+        if (link.stableHits >= 3 && (link.scale > 1 || link.bitrateFactor < 1)) {
+          link.scale = Math.max(1, link.scale / 1.12)
+          link.bitrateFactor = Math.min(1, link.bitrateFactor / 0.92)
+          link.stableHits = 0
+          changed = true
+        }
+      }
+      if (changed) this.applyQualityToPeer(link.pc, link)
+    }
   }
 
   private closeLink(id: string) {

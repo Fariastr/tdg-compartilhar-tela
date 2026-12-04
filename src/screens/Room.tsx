@@ -104,13 +104,23 @@ function StreamTile({
     video.volume = item.local ? 0 : volume
     video.muted = item.local || volume === 0
     const play = () => void video.play().catch(() => {})
+    const recover = () => {
+      if (video.srcObject) play()
+    }
     play()
     // As tracks remotas podem chegar depois do elemento: tenta de novo quando houver mídia.
     video.addEventListener('loadedmetadata', play)
     video.addEventListener('canplay', play)
+    // Se o vídeo engasgar ou a aba voltar ao foco, retoma a reprodução sem recarregar o stream.
+    video.addEventListener('waiting', recover)
+    video.addEventListener('stalled', recover)
+    document.addEventListener('visibilitychange', recover)
     return () => {
       video.removeEventListener('loadedmetadata', play)
       video.removeEventListener('canplay', play)
+      video.removeEventListener('waiting', recover)
+      video.removeEventListener('stalled', recover)
+      document.removeEventListener('visibilitychange', recover)
     }
   }, [item.stream, item.local, volume])
 
@@ -221,10 +231,13 @@ export function Room({ code, initialPassword, onExit, onIdentify }: Props) {
   const qualityRef = useRef<QualityLabel>(quality)
   const [toast, setToast] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  const [fullscreen, setFullscreen] = useState(false)
+  const [cinema, setCinema] = useState(false)
 
   const toastTimer = useRef<number | null>(null)
   const copiedTimer = useRef<number | null>(null)
   const sessionRef = useRef<RoomSession | null>(null)
+  const stageRef = useRef<HTMLDivElement | null>(null)
   const mounted = useRef(true)
 
   const showToast = useCallback((message: string) => {
@@ -290,11 +303,31 @@ export function Room({ code, initialPassword, onExit, onIdentify }: Props) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setPanel(null)
+      if (event.key === 'Escape') {
+        setPanel(null)
+        setCinema(false)
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
+
+  useEffect(() => {
+    const onChange = () => {
+      setFullscreen(document.fullscreenElement === stageRef.current)
+    }
+    document.addEventListener('fullscreenchange', onChange)
+    return () => document.removeEventListener('fullscreenchange', onChange)
+  }, [])
+
+  useEffect(() => {
+    if (!cinema) return
+    const previous = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = previous
+    }
+  }, [cinema])
 
   const participants = useMemo<Participant[]>(() => {
     return peers.map((peer, index) => {
@@ -311,6 +344,7 @@ export function Room({ code, initialPassword, onExit, onIdentify }: Props) {
 
   const spotlight = streams.find((item) => item.id === spotlightId) ?? streams[0] ?? null
   const thumbnails = streams.filter((item) => item.id !== spotlight?.id)
+  const fullscreenActive = fullscreen || cinema
 
   const volumeOf = (id: string) => volumes[id] ?? 0.8
   const changeVolume = (id: string, value: number) =>
@@ -378,6 +412,27 @@ export function Room({ code, initialPassword, onExit, onIdentify }: Props) {
     copiedTimer.current = window.setTimeout(() => {
       if (mounted.current) setCopied(false)
     }, 1800)
+  }
+
+  const toggleFullscreen = async () => {
+    const stage = stageRef.current
+    if (!stage) return
+    if (fullscreenActive) {
+      setCinema(false)
+      if (document.fullscreenElement === stage) {
+        await document.exitFullscreen().catch(() => {})
+      }
+      return
+    }
+    // Ativa o modo imersivo na hora; a tela cheia nativa é um bônus quando disponível.
+    setCinema(true)
+    if (stage.requestFullscreen && document.fullscreenEnabled) {
+      try {
+        await stage.requestFullscreen()
+      } catch {
+        // O modo imersivo já está ativo.
+      }
+    }
   }
 
   const toggleTransmit = async () => {
@@ -476,10 +531,11 @@ export function Room({ code, initialPassword, onExit, onIdentify }: Props) {
           </div>
         </header>
 
-        {/* Palco com tela principal + coluna lateral */}
+        {/* Palco com tela principal + faixa inferior de miniaturas */}
         <main className="relative z-10 flex min-h-0 flex-1 items-center justify-center px-4 pb-24 pt-6 md:px-8">
           <div
-            className="stage-frame enter delay-2 flex h-full max-h-[calc(100dvh-245px)] w-full max-w-[1180px] flex-col gap-3 md:flex-row"
+            ref={stageRef}
+            className={`stage-frame stage-screen ${cinema ? 'stage-screen--cinema' : ''} enter delay-2 flex h-full min-h-[min(60dvh,460px)] max-h-[calc(100dvh-245px)] w-full max-w-[1180px] flex-col gap-3 min-[980px]:min-h-0`}
           >
             <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-[24px] bg-[linear-gradient(160deg,#090d1a,#04060d)] ring-1 ring-inset ring-white/15">
               {spotlight ? (
@@ -517,19 +573,31 @@ export function Room({ code, initialPassword, onExit, onIdentify }: Props) {
                   </div>
                 </>
               )}
+
+              {spotlight && (
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  aria-label={fullscreenActive ? 'Sair da tela cheia' : 'Ver em tela cheia'}
+                  title={fullscreenActive ? 'Sair da tela cheia' : 'Ver em tela cheia'}
+                  className="absolute right-3 top-3 z-20 flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-[#0b0c17]/70 text-white/80 backdrop-blur-xl transition-colors hover:text-white md:right-4 md:top-4"
+                >
+                  <Icon name={fullscreenActive ? 'minimize' : 'maximize'} size={15} />
+                </button>
+              )}
             </div>
 
             {thumbnails.length > 0 && (
-              <div className="flex shrink-0 gap-3 overflow-x-auto pb-1 md:w-[158px] md:flex-col md:overflow-y-auto md:pb-0">
+              <div className="flex shrink-0 snap-x snap-mandatory gap-2.5 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 {thumbnails.map((item) => (
-                  <StreamTile
-                    key={item.id}
-                    item={item}
-                    selected
-                    onSelect={() => setSpotlightId(item.id)}
-                    volume={volumeOf(item.id)}
-                    onVolume={(value) => changeVolume(item.id, value)}
-                  />
+                  <div key={item.id} className="w-[150px] shrink-0 snap-start sm:w-[172px]">
+                    <StreamTile
+                      item={item}
+                      onSelect={() => setSpotlightId(item.id)}
+                      volume={volumeOf(item.id)}
+                      onVolume={(value) => changeVolume(item.id, value)}
+                    />
+                  </div>
                 ))}
               </div>
             )}

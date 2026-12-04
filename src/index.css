@@ -250,6 +250,43 @@ button {
 .delay-4 { animation-delay: 0.46s; }
 .delay-5 { animation-delay: 0.58s; }
 
+.stage-screen:fullscreen {
+  max-height: none;
+  height: 100%;
+  width: 100%;
+  padding: 0;
+  border-radius: 0;
+  background: #04060d;
+}
+
+.stage-screen:fullscreen video {
+  object-fit: contain;
+}
+
+/* Modo imersivo próprio: cobre a tela mesmo quando o navegador bloqueia a API de tela cheia. */
+.stage-screen--cinema {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  padding: 12px;
+  border-radius: 0;
+  background: #04060d;
+}
+
+.stage-screen--cinema video {
+  object-fit: contain;
+}
+
+@media (min-width: 768px) {
+  .stage-screen--cinema {
+    padding: 18px;
+  }
+}
+
 .stage-frame {
   box-shadow:
     0 40px 120px rgba(0, 0, 0, 0.65),
