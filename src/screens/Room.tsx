@@ -24,6 +24,20 @@ type Panel = 'people' | 'lock' | 'quality' | null
 
 const participantColors = ['#8b7cff', '#f2c94c', '#7cc576', '#f77646', '#6aa8ff', '#ff9f7a']
 
+const QUALITY_KEY = 'tdg-quality-v1'
+const QUALITY_LABELS: QualityLabel[] = ['Jogo', 'Nítida', 'Equilibrada', 'Mais leve']
+
+function initialQuality(): QualityLabel {
+  try {
+    const saved = window.localStorage.getItem(QUALITY_KEY)
+    return saved && QUALITY_LABELS.includes(saved as QualityLabel)
+      ? (saved as QualityLabel)
+      : 'Equilibrada'
+  } catch {
+    return 'Equilibrada'
+  }
+}
+
 function ControlButton({
   icon,
   label,
@@ -203,7 +217,8 @@ export function Room({ code, initialPassword, onExit, onIdentify }: Props) {
   const [unlockDraft, setUnlockDraft] = useState('')
   const [unlockError, setUnlockError] = useState(false)
   const [unlocking, setUnlocking] = useState(false)
-  const [quality, setQuality] = useState<QualityLabel>('Equilibrada')
+  const [quality, setQuality] = useState<QualityLabel>(initialQuality)
+  const qualityRef = useRef<QualityLabel>(quality)
   const [toast, setToast] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
 
@@ -242,6 +257,7 @@ export function Room({ code, initialPassword, onExit, onIdentify }: Props) {
       onError: showToast,
     })
     sessionRef.current = session
+    session.setQuality(qualityRef.current)
     setMyId(session.id)
     if (initialPassword) {
       session.setLocked(true, initialPassword)
@@ -373,9 +389,14 @@ export function Room({ code, initialPassword, onExit, onIdentify }: Props) {
       return
     }
     try {
-      await session.startSharing()
+      const stream = await session.startSharing()
       setSpotlightId(session.id)
-      showToast('Sua tela está sendo compartilhada')
+      const surface = stream?.getVideoTracks()[0]?.getSettings().displaySurface
+      showToast(
+        surface === 'monitor'
+          ? 'Compartilhando. Para jogos, compartilhe a janela do jogo'
+          : 'Sua tela está sendo compartilhada',
+      )
     } catch (error) {
       const message = error instanceof Error && error.name === 'NotAllowedError'
         ? 'Compartilhamento cancelado'
@@ -401,7 +422,11 @@ export function Room({ code, initialPassword, onExit, onIdentify }: Props) {
 
   return (
     <div className="app-shell">
-      <Background compact />
+      {streams.length === 0 ? (
+        <Background compact />
+      ) : (
+        <div className="pointer-events-none absolute inset-0 z-0 bg-[radial-gradient(ellipse_at_50%_30%,rgba(76,110,255,0.10),transparent_62%)]" />
+      )}
 
       <div className="relative z-10 flex h-full flex-col">
         {/* Barra superior */}
@@ -584,8 +609,14 @@ export function Room({ code, initialPassword, onExit, onIdentify }: Props) {
                   type="button"
                   onClick={() => {
                     const next = option.label as QualityLabel
+                    qualityRef.current = next
                     setQuality(next)
                     sessionRef.current?.setQuality(next)
+                    try {
+                      window.localStorage.setItem(QUALITY_KEY, next)
+                    } catch {
+                      // Sem armazenamento: a escolha vale só nesta sessão.
+                    }
                     showToast(`Qualidade: ${option.label}`)
                     setPanel(null)
                   }}

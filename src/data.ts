@@ -84,7 +84,8 @@ export const baseParticipants: Participant[] = [
 ]
 
 export const qualityOptions = [
-  { label: 'Nítida', detail: 'O melhor que dá' },
+  { label: 'Jogo', detail: '60 fps para jogos' },
+  { label: 'Nítida', detail: 'Alta qualidade' },
   { label: 'Equilibrada', detail: 'Bonita e leve' },
   { label: 'Mais leve', detail: 'Menos gasto' },
 ]

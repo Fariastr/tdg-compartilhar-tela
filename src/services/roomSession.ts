@@ -1,6 +1,6 @@
 import { WebSocketSignal, type SignalMessage, type SignalStatus } from './signal'
 
-export type QualityLabel = 'Nítida' | 'Equilibrada' | 'Mais leve'
+export type QualityLabel = 'Jogo' | 'Nítida' | 'Equilibrada' | 'Mais leve'
 
 export type RoomPeer = {
   id: string
@@ -40,10 +40,43 @@ type PeerLink = {
 
 const MAX_SCREENS = 4
 
-const QUALITY: Record<QualityLabel, { bitrate: number; frameRate: number }> = {
-  Nítida: { bitrate: 2_500_000, frameRate: 30 },
-  Equilibrada: { bitrate: 1_200_000, frameRate: 24 },
-  'Mais leve': { bitrate: 500_000, frameRate: 15 },
+type QualitySettings = {
+  bitrate: number
+  frameRate: number
+  maxHeight: number
+  contentHint: 'motion' | 'detail'
+  degradation: RTCDegradationPreference
+}
+
+const QUALITY: Record<QualityLabel, QualitySettings> = {
+  Jogo: {
+    bitrate: 6_000_000,
+    frameRate: 60,
+    maxHeight: 1080,
+    contentHint: 'motion',
+    degradation: 'maintain-framerate',
+  },
+  Nítida: {
+    bitrate: 4_000_000,
+    frameRate: 30,
+    maxHeight: 1080,
+    contentHint: 'detail',
+    degradation: 'balanced',
+  },
+  Equilibrada: {
+    bitrate: 2_000_000,
+    frameRate: 30,
+    maxHeight: 720,
+    contentHint: 'detail',
+    degradation: 'balanced',
+  },
+  'Mais leve': {
+    bitrate: 700_000,
+    frameRate: 20,
+    maxHeight: 540,
+    contentHint: 'detail',
+    degradation: 'balanced',
+  },
 }
 
 function hasLiveVideo(stream: MediaStream) {
@@ -133,16 +166,29 @@ export class RoomSession {
       throw new Error('Este navegador não permite compartilhar a tela.')
     }
 
+    const settings = QUALITY[this.quality] ?? QUALITY.Equilibrada
+    // Captura sempre em 60 fps; a qualidade escolhida limita o encoder sem exigir nova captura.
+    const videoConstraints: MediaTrackConstraints = {
+      frameRate: { ideal: 60, max: 60 },
+      width: { ideal: 1920 },
+      height: { ideal: 1080 },
+    }
     let stream: MediaStream
     try {
       stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 24, max: 24 } },
-        audio: true,
+        video: videoConstraints,
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          sampleRate: 48_000,
+          channelCount: 2,
+        },
       })
     } catch (error) {
       if (isIgnorableCaptureError(error) || !navigator.mediaDevices?.getDisplayMedia) throw error
       stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 24, max: 24 } },
+        video: videoConstraints,
         audio: false,
       })
     }
@@ -157,7 +203,11 @@ export class RoomSession {
     }
 
     this.localStream = stream
-    stream.getVideoTracks()[0]?.addEventListener('ended', () => this.stopSharing())
+    const videoTrack = stream.getVideoTracks()[0]
+    videoTrack?.addEventListener('ended', () => this.stopSharing())
+    if (videoTrack) videoTrack.contentHint = settings.contentHint
+    const audioTrack = stream.getAudioTracks()[0]
+    if (audioTrack) audioTrack.contentHint = 'music'
     this.applyQuality()
     this.syncTracks()
     this.signal.send({ type: 'share-start', name: this.name || 'Alguém' })
@@ -433,7 +483,10 @@ export class RoomSession {
       this.emitStreams()
     }
 
-    if (this.localStream) this.addLocalTracks(pc)
+    if (this.localStream) {
+      this.addLocalTracks(pc)
+      this.applyQualityToPeer(pc)
+    }
     return link
   }
 
@@ -455,23 +508,43 @@ export class RoomSession {
       this.clients.forEach((_info, id) => this.getLink(id))
     }
     this.links.forEach((link) => {
+      let changed = false
       if (this.localStream) {
-        if (!link.pc.getSenders().length) this.addLocalTracks(link.pc)
+        if (!link.pc.getSenders().length) {
+          this.addLocalTracks(link.pc)
+          changed = true
+        }
         const senders = link.pc.getSenders()
         const video = this.localStream.getVideoTracks()[0]
         const audio = this.localStream.getAudioTracks()[0]
         const videoSender = senders.find((sender) => sender.track?.kind === 'video')
         const audioSender = senders.find((sender) => sender.track?.kind === 'audio')
-        if (video && !videoSender) link.pc.addTrack(video, this.localStream)
-        if (audio && !audioSender) link.pc.addTrack(audio, this.localStream)
-        if (!video && videoSender) link.pc.removeTrack(videoSender)
-        if (!audio && audioSender) link.pc.removeTrack(audioSender)
+        if (video && !videoSender) {
+          link.pc.addTrack(video, this.localStream)
+          changed = true
+        }
+        if (audio && !audioSender) {
+          link.pc.addTrack(audio, this.localStream)
+          changed = true
+        }
+        if (!video && videoSender) {
+          link.pc.removeTrack(videoSender)
+          changed = true
+        }
+        if (!audio && audioSender) {
+          link.pc.removeTrack(audioSender)
+          changed = true
+        }
       } else {
         link.pc.getSenders().forEach((sender) => {
-          if (sender.track) link.pc.removeTrack(sender)
+          if (sender.track) {
+            link.pc.removeTrack(sender)
+            changed = true
+          }
         })
       }
-      this.applyQualityToPeer(link.pc)
+      // Só reconfigura o encoder quando as tracks mudaram; evita engasgos durante o jogo.
+      if (changed) this.applyQualityToPeer(link.pc)
     })
   }
 
@@ -539,19 +612,35 @@ export class RoomSession {
 
   private applyQuality() {
     const settings = QUALITY[this.quality] ?? QUALITY.Equilibrada
-    this.localStream?.getVideoTracks().forEach((track) => {
-      void track.applyConstraints({ frameRate: { max: settings.frameRate } }).catch(() => {})
-    })
-    this.links.forEach((link) => this.applyQualityToPeer(link.pc, settings.bitrate))
+    const video = this.localStream?.getVideoTracks()[0]
+    if (video) {
+      video.contentHint = settings.contentHint
+      void video
+        .applyConstraints({
+          frameRate: { ideal: settings.frameRate, max: settings.frameRate },
+        })
+        .catch(() => {})
+    }
+    this.links.forEach((link) => this.applyQualityToPeer(link.pc))
   }
 
-  private applyQualityToPeer(pc: RTCPeerConnection, bitrate = QUALITY[this.quality].bitrate) {
+  private applyQualityToPeer(pc: RTCPeerConnection) {
+    const settings = QUALITY[this.quality] ?? QUALITY.Equilibrada
+    const sourceHeight = this.localStream?.getVideoTracks()[0]?.getSettings().height ?? 0
+    const scale =
+      sourceHeight > settings.maxHeight
+        ? Math.min(4, sourceHeight / settings.maxHeight)
+        : 1
     pc.getSenders().forEach((sender) => {
+      if (sender.track?.kind !== 'video') return
       try {
         const params = sender.getParameters()
         if (!params.encodings?.length) params.encodings = [{}]
+        params.degradationPreference = settings.degradation
         params.encodings.forEach((encoding) => {
-          encoding.maxBitrate = bitrate
+          encoding.maxBitrate = settings.bitrate
+          encoding.maxFramerate = settings.frameRate
+          encoding.scaleResolutionDownBy = scale
         })
         void sender.setParameters(params).catch(() => {})
       } catch {
